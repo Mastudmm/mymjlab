@@ -11,6 +11,7 @@ import torch
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
+from mjlab.tasks.parkour_vision.mdp.rewards import flat_spawn_collision
 from mjlab.tasks.parkour_vision.mdp.terminations import out_of_bounds
 from mjlab.tasks.parkour_vision.rl.runner import ParkourAmpOnPolicyRunner
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg
@@ -156,3 +157,28 @@ def test_stair_bounds_follow_the_assigned_patch(parkour_runner):
   _, _, terminated, _, _ = env.step(torch.zeros(env.action_space.shape))
   assert terminated[3:].all()
   assert env.termination_manager.get_term("out_of_bounds")[3:].all()
+
+@torch.inference_mode()
+def test_flat_spawn_collision_charges_only_failed_lead_in(parkour_runner):
+  env = parkour_runner.env.unwrapped
+  env.reset()
+  terrain = env.scene.terrain
+  assert terrain is not None
+  robot = env.scene["robot"]
+  pose = robot.data.root_link_pose_w.clone()
+  pose[:, :2] = terrain.env_origins[:, :2]
+  pose[1, 0] += 1.01
+  pose[2, 1] += 0.76
+  robot.write_root_link_pose_to_sim(pose)
+  env.sim.forward()
+
+  # Contact on platform start, past the window, outside the lane, and on stairs.
+  illegal = env.termination_manager.get_term("illegal_contact")
+  illegal[:] = True
+  expected = torch.tensor([1.0, 0.0, 0.0, 0.0, 0.0])
+  torch.testing.assert_close(flat_spawn_collision(env), expected)
+  torch.testing.assert_close(
+    -25.0 * env.step_dt * flat_spawn_collision(env), -0.5 * expected
+  )
+  illegal.zero_()
+  assert not flat_spawn_collision(env).any()

@@ -420,6 +420,13 @@ def apply_parkour_overrides(
         "force_knee": 16.7,
       },
     ),
+    # Opt in during the flat-start A/B. At dt=0.02, weight -25 charges
+    # one guide point's worth of task reward on the reset-causing impact.
+    "flat_spawn_collision": RewardTermCfg(
+      func=mdp.flat_spawn_collision,
+      weight=0.0,
+      params={"asset_cfg": _robot()},
+    ),
   }
 
   # ============================================================

@@ -25,6 +25,9 @@ from mjlab.tasks.parkour_vision.mdp.rewards import (
   contact_penalty_force_scaled as contact_penalty_force_scaled,
 )
 from mjlab.tasks.parkour_vision.mdp.rewards import (
+  flat_spawn_collision as flat_spawn_collision,
+)
+from mjlab.tasks.parkour_vision.mdp.rewards import (
   forward_progress as forward_progress,
 )
 from mjlab.tasks.parkour_vision.mdp.rewards import (
@@ -79,6 +82,7 @@ __all__ = [
   "cheat_penalty",
   "contact_penalty_excluding",
   "contact_penalty_force_scaled",
+  "flat_spawn_collision",
   "parkour_completed",
   "out_of_bounds",
   "bad_orientation_excluding",

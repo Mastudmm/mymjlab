@@ -203,6 +203,35 @@ def contact_penalty_force_scaled(
   return scale * has_contact
 
 
+def flat_spawn_collision(
+  env: ManagerBasedRlEnv,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  max_forward: float = 1.0,
+  max_backward: float = 0.35,
+  max_lateral: float = 0.75,
+) -> torch.Tensor:
+  """Charge a single illegal contact on the flat lead-in of a waypoint route."""
+  terrain = env.scene.terrain
+  terminations = env.termination_manager
+  if (
+    terrain is None
+    or terrain.reward_counts is None
+    or "illegal_contact" not in terminations.active_terms
+  ):
+    return torch.zeros(env.num_envs, device=env.device)
+
+  asset: Entity = env.scene[asset_cfg.name]
+  dx, dy = (asset.data.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]).unbind(
+    dim=1
+  )
+  # The first platform face is at least 1.55 m ahead of the spawn origin.
+  # The 1 m forward window leaves clearance for the trunk and hips.
+  in_lead_in = (dx >= -max_backward) & (dx <= max_forward) & (dy.abs() <= max_lateral)
+  has_waypoints = terrain.reward_counts[terrain.terrain_levels, terrain.terrain_types] > 0
+  # RewardManager runs after termination checks and before the automatic reset.
+  return (terminations.get_term("illegal_contact") & has_waypoints & in_lead_in).float()
+
+
 class reward_point_bonus:
   """One-time milestone bonus for traversing terrain reward points.
 
