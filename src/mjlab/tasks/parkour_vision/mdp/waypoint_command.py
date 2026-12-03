@@ -199,10 +199,11 @@ class WaypointVelocityCommand(CommandTerm):
     # Speed magnitude: waypoint envs sample the (curriculum-controlled)
     # forward range; heading envs sample their own (static) range.
     heading = self._heading_mask()[env_ids]
-    waypoint_speed = r.uniform_(*self.cfg.ranges.lin_vel_x)
+    # Keep the first sample when the buffer is reused for the heading group.
+    waypoint_speed = r.uniform_(*self.cfg.ranges.lin_vel_x).clone()
     heading_speed = r.uniform_(*self.cfg.heading_speed_range)
     self.speed[env_ids] = torch.where(heading, heading_speed, waypoint_speed)
-    self.is_standing_env[env_ids] = r.uniform_(0.0, 1.0) <= self.cfg.rel_standing_envs
+    self.is_standing_env[env_ids] = r.uniform_(0.0, 1.0) < self.cfg.rel_standing_envs
     # Heading targets: sampled for every env but consumed only by heading
     # envs (waypoint envs aim at their waypoints instead).
     self.heading_target[env_ids] = r.uniform_(*self.cfg.heading_range)

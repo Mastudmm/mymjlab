@@ -203,6 +203,11 @@ def contact_penalty_force_scaled(
   return scale * has_contact
 
 
+def flat_collision_failure(env: ManagerBasedRlEnv) -> torch.Tensor:
+  """Charge the collision that ends an episode on the V25 flat plane."""
+  return env.termination_manager.get_term("illegal_contact").float()
+
+
 def flat_spawn_collision(
   env: ManagerBasedRlEnv,
   asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,

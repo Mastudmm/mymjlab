@@ -375,20 +375,18 @@ def terrain_levels_by_pass_rate(
     "mean_level": torch.mean(terrain.terrain_levels.float())
   }
   column_names = resolve_curriculum_column_names(generator_cfg)
-  # Pass rates grouped by the resetting envs' columns (bonus columns only).
-  pass_rate_by_col: dict[int, torch.Tensor] = {}
-  if wp_pass_rate.numel() > 0:
-    wp_cols = terrain.terrain_types[wp_ids]
-    for col in torch.unique(wp_cols).tolist():
-      col_mask = wp_cols == int(col)
-      pass_rate_by_col[int(col)] = wp_pass_rate[col_mask].mean()
-  for col, name in enumerate(column_names):
-    col_mask = terrain.terrain_types == col
-    if not bool(col_mask.any()):
+  for name in dict.fromkeys(column_names):
+    # A terrain type can occupy several columns (V25 has two wall columns).
+    terrain_mask = torch.zeros_like(terrain.terrain_types, dtype=torch.bool)
+    for col, column_name in enumerate(column_names):
+      if column_name == name:
+        terrain_mask |= terrain.terrain_types == col
+    if not bool(terrain_mask.any()):
       # spawn_terrain_names may leave a column with no envs at all; logging
       # a 0 there would read as "back at the easiest row" — skip instead.
       continue
-    stats[f"level/{name}"] = terrain.terrain_levels[col_mask].float().mean()
-    if col in pass_rate_by_col:
-      stats[f"pass_rate/{name}"] = pass_rate_by_col[col]
+    stats[f"level/{name}"] = terrain.terrain_levels[terrain_mask].float().mean()
+    passed_mask = terrain_mask[wp_ids]
+    if bool(passed_mask.any()):
+      stats[f"pass_rate/{name}"] = wp_pass_rate[passed_mask].mean()
   return stats

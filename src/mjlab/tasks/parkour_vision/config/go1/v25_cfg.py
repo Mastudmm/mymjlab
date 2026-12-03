@@ -1,0 +1,81 @@
+"""Two compatible Go1 tasks for the V25 flat-to-parkour experiment."""
+
+from dataclasses import dataclass, fields, replace
+
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.tasks.parkour_vision.mdp.rewards import flat_collision_failure
+from mjlab.tasks.parkour_vision.mdp.waypoint_command import WaypointVelocityCommandCfg
+from mjlab.tasks.velocity_amp.config.go1.rl_cfg import RslRlAmpOnPolicyRunnerCfg
+from mjlab.tasks.velocity_vision.config.go1.env_cfgs import unitree_go1_flat_env_cfg
+
+from .env_cfgs import unitree_go1_parkour_env_cfg
+from .rl_cfg import unitree_go1_parkour_amp_runner_cfg
+
+V25_FLAT_TASK = "Mjlab-ParkourVisionAMP-V25-Flat-Unitree-Go1"
+V25_PARKOUR_TASK = "Mjlab-ParkourVisionAMP-V25-Unitree-Go1"
+
+
+@dataclass
+class ParkourV25RunnerCfg(RslRlAmpOnPolicyRunnerCfg):
+  flat_warmup_iterations: int = 200
+
+
+def unitree_go1_parkour_v25_runner_cfg(*, flat: bool) -> ParkourV25RunnerCfg:
+  base = unitree_go1_parkour_amp_runner_cfg()
+  cfg = ParkourV25RunnerCfg(**{f.name: getattr(base, f.name) for f in fields(base)})
+  cfg.experiment_name = "go1_parkour_vision_amp_v25"
+  cfg.run_name = "v25_flat_warmup" if flat else "v25_parkour"
+  cfg.logger = "tensorboard"
+  cfg.max_iterations = cfg.flat_warmup_iterations if flat else 4800
+  return cfg
+
+
+def unitree_go1_parkour_v25_env_cfg(
+  *, flat: bool, play: bool = False
+) -> ManagerBasedRlEnvCfg:
+  cfg = unitree_go1_parkour_env_cfg(play=play)
+  terrain = cfg.scene.terrain
+  assert terrain is not None and terrain.terrain_generator is not None
+  terrain.spawn_terrain_names = None
+  terrain.spawn_terrain_probs = None
+
+  if flat:
+    normal_flat = unitree_go1_flat_env_cfg(play=play)
+    terrain.terrain_type = "plane"
+    terrain.terrain_generator = None
+    cfg.curriculum.clear()
+    cfg.commands["twist"] = normal_flat.commands["twist"]
+    # Track the requested x/y velocities, including slow movement and braking.
+    for name in ("track_linear_velocity", "track_angular_velocity"):
+      cfg.rewards[name] = normal_flat.rewards[name]
+    del cfg.rewards["reward_point_bonus"]
+    cfg.rewards["flat_spawn_collision"] = RewardTermCfg(
+      func=flat_collision_failure, weight=-25.0
+    )
+    for name in ("parkour_completed", "vel_violate", "out_of_bounds"):
+      del cfg.terminations[name]
+  else:
+    generator = terrain.terrain_generator
+    # Five curriculum columns allocate 2/5 to walls and 1/5 to each other type.
+    # The terrain entity assigns equal numbers of environments to the columns.
+    shares = {
+      "platforms": 0.4,
+      "crawl": 0.2,
+      "pyramid_stairs": 0.2,
+      "pyramid_stairs_inv": 0.2,
+    }
+    terrain.terrain_generator = replace(
+      generator,
+      sub_terrains={
+        name: replace(generator.sub_terrains[name], proportion=share)
+        for name, share in shares.items()
+      },
+    )
+    command = cfg.commands["twist"]
+    assert isinstance(command, WaypointVelocityCommandCfg)
+    command.ranges.lin_vel_x = (0.2, command.ranges.lin_vel_x[1])
+    command.rel_standing_envs = 0.0
+    cfg.rewards["flat_spawn_collision"].weight = -25.0
+
+  return cfg

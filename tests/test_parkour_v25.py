@@ -1,0 +1,123 @@
+"""Regression tests for the V25 flat-to-parkour schedule."""
+
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+import torch
+
+from mjlab.envs import ManagerBasedRlEnv
+from mjlab.rl import RslRlVecEnvWrapper
+from mjlab.tasks.parkour_vision.config.go1.v25_cfg import (
+  V25_FLAT_TASK,
+  V25_PARKOUR_TASK,
+)
+from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
+from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
+from mjlab.terrains.terrain_generator import resolve_curriculum_column_names
+
+
+@contextmanager
+def _runner(task: str, log_dir: Path):
+  cfg = load_env_cfg(task)
+  cfg.seed = 7
+  cfg.scene.num_envs = 5
+  agent = asdict(load_rl_cfg(task))
+  agent["flat_warmup_iterations"] = 1
+  agent["amp_num_preload_transitions"] = 128
+  agent["num_steps_per_env"] = 2
+  agent["algorithm"].update(num_learning_epochs=1, num_mini_batches=1)
+  env = RslRlVecEnvWrapper(ManagerBasedRlEnv(cfg, device="cpu"))
+  runner_cls = load_runner_cls(task)
+  assert runner_cls is not None
+  try:
+    yield runner_cls(env, agent, str(log_dir), "cpu")
+  finally:
+    env.close()
+
+
+def test_v25_production_schedule():
+  flat = load_env_cfg(V25_FLAT_TASK)
+  parkour = load_env_cfg(V25_PARKOUR_TASK)
+  assert flat.scene.terrain.terrain_type == "plane"
+  assert flat.scene.terrain.terrain_generator is None
+  assert flat.commands["twist"].ranges.lin_vel_x == (0.0, 1.5)
+  assert flat.rewards["flat_spawn_collision"].weight == -25.0
+  assert parkour.rewards["flat_spawn_collision"].weight == -25.0
+  assert parkour.commands["twist"].ranges.lin_vel_x == (0.2, 0.8)
+  assert parkour.scene.terrain.spawn_terrain_names is None
+  assert resolve_curriculum_column_names(parkour.scene.terrain.terrain_generator) == [
+    "platforms",
+    "platforms",
+    "crawl",
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+  ]
+  flat_agent = load_rl_cfg(V25_FLAT_TASK)
+  parkour_agent = load_rl_cfg(V25_PARKOUR_TASK)
+  assert flat_agent.flat_warmup_iterations == flat_agent.max_iterations == 200
+  assert parkour_agent.max_iterations == 4800
+  assert not flat_agent.resume
+  assert asdict(flat_agent.actor) == asdict(parkour_agent.actor)
+  assert asdict(flat_agent.critic) == asdict(parkour_agent.critic)
+
+
+def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch):
+  # Keep the test focused on the actual rollout, optimizer and checkpoint chain.
+  monkeypatch.setattr(
+    "mjlab.tasks.parkour_vision.rl.runner._export_parkour_policy", lambda *_: None
+  )
+  flat_dir, parkour_dir = tmp_path / "flat", tmp_path / "parkour"
+  with _runner(V25_FLAT_TASK, flat_dir) as runner:
+    with pytest.raises(ValueError, match="must stop"):
+      runner.learn(2)
+    runner.learn(1)
+    assert runner.current_learning_iteration == 0
+
+  with _runner(V25_PARKOUR_TASK, parkour_dir) as runner:
+    with pytest.raises(ValueError, match="completed"):
+      runner.learn(1)
+    runner.load(str(flat_dir / "model_0.pt"))
+    env = runner.env.unwrapped
+    terrain = env.scene.terrain
+    command = env.command_manager.get_term("twist")
+    assert terrain.terrain_levels.tolist() == [0] * 5
+    assert terrain.terrain_types.tolist() == list(range(5))
+    # Disjoint ranges catch accidental aliasing of the two speed tensors.
+    command.cfg.ranges.lin_vel_x = (0.6, 0.8)
+    runner.env.reset()
+    assert (command.speed[:3] >= 0.6).all()
+    assert (command.speed[3:] <= 0.5).all()
+    command.cfg.ranges.lin_vel_x = (0.2, 0.8)
+    runner.env.reset()
+    assert not command.is_standing_env.any()
+    runner.learn(1)
+    assert runner.current_learning_iteration == 1
+    terrain.terrain_levels[0] = 2
+    terrain.terrain_levels[1] = 0
+    # Neither column is promoted with no completed updates in the reset set.
+    env.episode_length_buf.zero_()
+    stats = terrain_levels_by_pass_rate(env, torch.tensor([2]))
+    assert stats["mean_level"].item() == pytest.approx(0.4)
+    env.episode_length_buf[2] = 1
+    stats = terrain_levels_by_pass_rate(env, torch.tensor([2]))
+    assert stats["level/platforms"].item() == 1.0
+    command.cfg.ranges.lin_vel_x = (0.2, 1.0)
+    command.cfg.waypoint_timeout = 8.0
+    runner.save(str(parkour_dir / "model_1.pt"))
+
+  with _runner(V25_PARKOUR_TASK, tmp_path / "continuation") as runner:
+    runner.load(str(parkour_dir / "model_1.pt"))
+    env = runner.env.unwrapped
+    terrain = env.scene.terrain
+    command = env.command_manager.get_term("twist")
+    assert terrain.terrain_levels.tolist() == [2, 0, 0, 0, 0]
+    torch.testing.assert_close(
+      env.scene.env_origins,
+      terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types],
+    )
+    assert command.cfg.ranges.lin_vel_x == (0.2, 1.0)
+    assert command.cfg.waypoint_timeout == 8.0
+    runner.learn(1)
+    assert runner.current_learning_iteration == 2

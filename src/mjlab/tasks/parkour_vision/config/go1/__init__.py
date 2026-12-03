@@ -5,6 +5,7 @@ from mjlab.tasks.parkour_vision.rl.runner import (
   ParkourAmpOnPolicyRunner,
   ParkourOnPolicyRunner,
 )
+from mjlab.tasks.parkour_vision.rl.v25_runner import ParkourV25AmpOnPolicyRunner
 from mjlab.tasks.registry import register_mjlab_task
 
 from .env_cfgs import unitree_go1_parkour_env_cfg
@@ -13,6 +14,12 @@ from .rl_cfg import (
   unitree_go1_parkour_grouped_amp_runner_cfg,
   unitree_go1_parkour_legacy_runner_cfg,
   unitree_go1_parkour_runner_cfg,
+)
+from .v25_cfg import (
+  V25_FLAT_TASK,
+  V25_PARKOUR_TASK,
+  unitree_go1_parkour_v25_env_cfg,
+  unitree_go1_parkour_v25_runner_cfg,
 )
 
 # Parkour-terrain variant: straight-line obstacle courses (step stones /
@@ -54,3 +61,12 @@ register_mjlab_task(
   rl_cfg=unitree_go1_parkour_legacy_runner_cfg(),
   runner_cls=ParkourOnPolicyRunner,
 )
+
+for task_id, flat in ((V25_FLAT_TASK, True), (V25_PARKOUR_TASK, False)):
+  register_mjlab_task(
+    task_id=task_id,
+    env_cfg=unitree_go1_parkour_v25_env_cfg(flat=flat),
+    play_env_cfg=unitree_go1_parkour_v25_env_cfg(flat=flat, play=True),
+    rl_cfg=unitree_go1_parkour_v25_runner_cfg(flat=flat),
+    runner_cls=ParkourV25AmpOnPolicyRunner,
+  )
