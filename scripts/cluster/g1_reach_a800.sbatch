@@ -1,13 +1,13 @@
 #!/bin/bash
-#SBATCH --job-name=g1-reach-stability
+#SBATCH --job-name=g1-reach-stability-single
 #SBATCH --partition=gpuA800
-#SBATCH --nodes=2
+#SBATCH --nodes=1
 #SBATCH --ntasks-per-node=1
-#SBATCH --gres=gpu:4
-#SBATCH --cpus-per-task=16
-#SBATCH --mem=64G
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
 #SBATCH --time=7:00:00
-#SBATCH --exclude=g02n03,g04n05
+#SBATCH --exclude=g02n03,g04n05,g02n05
 
 set -euo pipefail
 umask 077
@@ -27,18 +27,25 @@ lafan_file=lafan_g1_no_dance_balls_10s.pkl
 job_dir="$base/mjlab-g1-reach/runs/$SLURM_JOB_ID"
 code_dir="$job_dir/code"
 num_envs=4096
-gpus_per_node=4
-workers=$((SLURM_JOB_NUM_NODES * gpus_per_node))
 
-if [[ "$workers" != 8 || $((num_envs % workers)) != 0 ]]; then
-  echo "Expected eight workers and an even share of $num_envs environments." >&2
-  exit 2
-fi
 printf 'commit=%s archive=%s sha256=%s\n' "$commit" "$archive" "$archive_sha256"
 printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum --check --strict
 mkdir -p -- "$(dirname -- "$job_dir")"
 mkdir -- "$job_dir" "$code_dir"
 tar -xf "$archive" -C "$code_dir"
+
+export MUJOCO_GL=egl UV_NO_SYNC=1 UV_OFFLINE=1 PYTHONUNBUFFERED=1
+export PYTHONDONTWRITEBYTECODE=1 WANDB_MODE=disabled OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+export WARP_CACHE_PATH="$job_dir/warp"
+"$venv/bin/python" -u - <<'PY'
+import torch
+
+if torch.cuda.device_count() != 1 or "A800" not in torch.cuda.get_device_name(0):
+    raise RuntimeError("Expected one visible A800 for the single-GPU experiment.")
+torch.zeros(1, device="cuda")
+torch.cuda.synchronize()
+print(f"[CUDA preflight] OK ({torch.cuda.get_device_name(0)}, torch CUDA {torch.version.cuda})")
+PY
 
 export MJLAB_G1_REACH_MOTIONS="$job_dir/lafan.npz"
 (
@@ -52,24 +59,9 @@ export MJLAB_G1_REACH_MOTIONS="$job_dir/lafan.npz"
 
 # The archive contains mjlab and the exact pinned RSL-RL submodule.
 export PYTHONPATH="$code_dir/src:$code_dir/src/rsl_rl${PYTHONPATH:+:$PYTHONPATH}"
-export MUJOCO_GL=egl UV_NO_SYNC=1 UV_OFFLINE=1 PYTHONUNBUFFERED=1
-export PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=2
-export MJLAB_TRAIN_LOG_DIR="$job_dir/train"
-export WARP_CACHE_PATH="$job_dir/warp"
-export NCCL_DEBUG=WARN
-master_addr=$(scontrol show hostnames "$SLURM_JOB_NODELIST" | sed -n '1p')
-master_port=$((20000 + SLURM_JOB_ID % 20000))
-envs_per_worker=$((num_envs / workers))
-echo "nodes=$SLURM_JOB_NODELIST workers=$workers envs_per_worker=$envs_per_worker total_envs=$num_envs max_iterations=5000"
+echo "node=$SLURM_JOB_NODELIST gpu_count=1 num_envs=$num_envs max_iterations=5000"
 cd "$job_dir"
-srun --label --kill-on-bad-exit=1 --ntasks="$SLURM_JOB_NUM_NODES" \
-  --ntasks-per-node=1 --gres="gpu:$gpus_per_node" --gpu-bind=none \
-  --cpus-per-task="$SLURM_CPUS_PER_TASK" \
-  "$venv/bin/python" -u -m torch.distributed.run \
-  --nnodes="$SLURM_JOB_NUM_NODES" --nproc-per-node="$gpus_per_node" \
-  --rdzv-backend=c10d --rdzv-endpoint="$master_addr:$master_port" \
-  --rdzv-id="$SLURM_JOB_ID" --max-restarts=0 \
-  "$code_dir/src/mjlab/scripts/train.py" Mjlab-ReachAmp-Sparse-Flat-Unitree-G1 \
-  --gpu-ids all --env.scene.num-envs "$envs_per_worker" \
+"$venv/bin/python" -u "$code_dir/src/mjlab/scripts/train.py" \
+  Mjlab-ReachAmp-Sparse-Flat-Unitree-G1 --env.scene.num-envs "$num_envs" --agent.seed 42 \
   --agent.max-iterations 5000 --agent.logger tensorboard \
   --agent.run-name "g1_reach_stability_$SLURM_JOB_ID" --agent.upload-model False
