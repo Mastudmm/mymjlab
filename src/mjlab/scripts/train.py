@@ -45,7 +45,7 @@ class TrainConfig:
 
 def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
   cuda_visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
-  if cuda_visible == "":
+  if cuda_visible == "" and int(os.environ.get("WORLD_SIZE", "1")) == 1:
     device = "cpu"
     seed = cfg.agent.seed
     rank = 0
@@ -56,7 +56,7 @@ def run_train(task_id: str, cfg: TrainConfig, log_dir: Path) -> None:
     os.environ["MUJOCO_EGL_DEVICE_ID"] = str(local_rank)
     device = f"cuda:{local_rank}"
     # Set seed to have diversity in different processes.
-    seed = cfg.agent.seed + local_rank
+    seed = cfg.agent.seed + rank
 
   configure_torch_backends()
 
@@ -185,6 +185,15 @@ def launch_training(task_id: str, args: TrainConfig | None = None):
   if args.agent.run_name:
     log_dir_name += f"_{args.agent.run_name}"
   log_dir = log_root_path / log_dir_name
+
+  if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+    # An external launcher already assigned ranks and GPU visibility.
+    # Slurm passes the same log path to workers on every node.
+    if shared_log_dir := os.environ.get("MJLAB_TRAIN_LOG_DIR"):
+      log_dir = Path(shared_log_dir)
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    run_train(task_id, args, log_dir)
+    return
 
   # Select GPUs based on CUDA_VISIBLE_DEVICES and user specification.
   selected_gpus, num_gpus = select_gpus(args.gpu_ids)

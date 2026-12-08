@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import torch
 from rsl_rl.env import VecEnv
 from tensordict import TensorDict
@@ -35,6 +37,7 @@ class RslRlVecEnvWrapper(VecEnv):
     self._modify_action_space()
     self.reset_env_ids = torch.empty(0, dtype=torch.long, device=self.device)
     self._terminal_amp_obs: torch.Tensor | None = None
+    self._amp_observation_provider: Callable[[torch.Tensor | None], torch.Tensor] | None = None
     self._amp_joint_ids: torch.Tensor | None = None
     self._amp_site_ids: torch.Tensor | None = None
   # Keep legacy 36D AMP obs by default for backward compatibility.
@@ -122,6 +125,14 @@ class RslRlVecEnvWrapper(VecEnv):
   def close(self) -> None:
     return self.env.close()
 
+  def set_amp_observation_provider(
+    self, provider: Callable[[torch.Tensor | None], torch.Tensor], obs_dim: int
+  ) -> None:
+    """Use a task-specific AMP layout for both live and pre-reset samples."""
+    self._amp_observation_provider = provider
+    self.amp_obs_dim = obs_dim
+    self._terminal_amp_obs = None
+
   def set_terminal_amp_capture(self, enabled: bool) -> None:
     """Opt in to collecting AMP observations before automatic resets."""
     self._terminal_amp_obs = None
@@ -160,6 +171,9 @@ class RslRlVecEnvWrapper(VecEnv):
       and (env_ids is self.reset_env_ids or torch.equal(env_ids, self.reset_env_ids))
     ):
       return self._terminal_amp_obs
+
+    if self._amp_observation_provider is not None:
+      return self._amp_observation_provider(env_ids)
 
     # Robot state source in simulator.
     # All tensors below are read directly from the latest physics state.
