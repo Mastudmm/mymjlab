@@ -347,7 +347,7 @@ def apply_parkour_overrides(
       },
     ),
     # ---- 正则 / 平滑 ----
-    "action_rate_l2": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=-0.1),
+    "action_rate_l2": RewardTermCfg(func=envs_mdp.action_rate_l2, weight=-0.008),
     "j_vel_l2": RewardTermCfg(func=envs_mdp.joint_vel_l2, weight=-0.0013),
     "dof_pos_limits": RewardTermCfg(func=envs_mdp.joint_pos_limits, weight=-1.0),
     "energy_save": RewardTermCfg(
