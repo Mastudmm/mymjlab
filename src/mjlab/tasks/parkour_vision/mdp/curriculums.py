@@ -103,6 +103,7 @@ def commands_vel_score(
   vel_x_min: float = 0.2,
   vel_x_cap: float = 1.0,
   zero_step_reset_guard: bool = True,
+  unit_peak: bool = False,
 ) -> dict[str, torch.Tensor]:
   """Score-driven forward-speed curriculum (wmp_go1 forward group).
 
@@ -150,7 +151,8 @@ def commands_vel_score(
     # 之前计算，此时 speed 仍是刚结束那一回合的值），score 才是真正的
     # "跟踪达成率" [0, 1]。
     episode_speed = getattr(command_term, "speed", None)
-    if episode_speed is not None:
+    # V25D already scores a perfect command as one at every speed.
+    if episode_speed is not None and not unit_peak:
       per_episode_max = per_episode_max * episode_speed[env_ids].clamp(min=0.05)
     normalized = episode_sums / per_episode_max
     state["sum"] += float(normalized.sum().item())

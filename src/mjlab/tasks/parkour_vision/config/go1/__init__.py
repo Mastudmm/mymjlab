@@ -18,8 +18,12 @@ from .rl_cfg import (
 from .v25_cfg import (
   V25_FLAT_TASK,
   V25_PARKOUR_TASK,
+  V25D_FLAT_TASK,
+  V25D_PARKOUR_TASK,
   unitree_go1_parkour_v25_env_cfg,
   unitree_go1_parkour_v25_runner_cfg,
+  v25d_env_cfg,
+  v25d_runner_cfg,
 )
 
 # Parkour-terrain variant: straight-line obstacle courses (step stones /
@@ -68,5 +72,14 @@ for task_id, flat in ((V25_FLAT_TASK, True), (V25_PARKOUR_TASK, False)):
     env_cfg=unitree_go1_parkour_v25_env_cfg(flat=flat),
     play_env_cfg=unitree_go1_parkour_v25_env_cfg(flat=flat, play=True),
     rl_cfg=unitree_go1_parkour_v25_runner_cfg(flat=flat),
+    runner_cls=ParkourV25AmpOnPolicyRunner,
+  )
+
+for task_id, flat in ((V25D_FLAT_TASK, True), (V25D_PARKOUR_TASK, False)):
+  register_mjlab_task(
+    task_id=task_id,
+    env_cfg=v25d_env_cfg(flat=flat),
+    play_env_cfg=v25d_env_cfg(flat=flat, play=True),
+    rl_cfg=v25d_runner_cfg(flat=flat),
     runner_cls=ParkourV25AmpOnPolicyRunner,
   )

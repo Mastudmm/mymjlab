@@ -4,6 +4,7 @@ from dataclasses import dataclass, fields, replace
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.reward_manager import RewardTermCfg
+from mjlab.tasks.parkour_vision.mdp import v25d_rewards
 from mjlab.tasks.parkour_vision.mdp.rewards import flat_collision_failure
 from mjlab.tasks.parkour_vision.mdp.waypoint_command import WaypointVelocityCommandCfg
 from mjlab.tasks.velocity_amp.config.go1.rl_cfg import RslRlAmpOnPolicyRunnerCfg
@@ -14,6 +15,8 @@ from .rl_cfg import unitree_go1_parkour_amp_runner_cfg
 
 V25_FLAT_TASK = "Mjlab-ParkourVisionAMP-V25-Flat-Unitree-Go1"
 V25_PARKOUR_TASK = "Mjlab-ParkourVisionAMP-V25-Unitree-Go1"
+V25D_PARKOUR_TASK = "Mjlab-ParkourVisionAMP-V25D-Unitree-Go1"
+V25D_FLAT_TASK = "Mjlab-ParkourVisionAMP-V25D-Flat-Unitree-Go1"
 
 
 @dataclass
@@ -28,6 +31,32 @@ def unitree_go1_parkour_v25_runner_cfg(*, flat: bool) -> ParkourV25RunnerCfg:
   cfg.run_name = "v25_flat_warmup" if flat else "v25_parkour"
   cfg.logger = "tensorboard"
   cfg.max_iterations = cfg.flat_warmup_iterations if flat else 4800
+  return cfg
+
+
+def v25d_runner_cfg(*, flat: bool) -> ParkourV25RunnerCfg:
+  cfg = unitree_go1_parkour_v25_runner_cfg(flat=flat)
+  cfg.experiment_name = "go1_parkour_vision_amp_v25d"
+  cfg.run_name = "v25d_flat_warmup" if flat else "v25d_tracking_no_bonus"
+  return cfg
+
+
+def v25d_env_cfg(*, flat: bool, play: bool = False) -> ManagerBasedRlEnvCfg:
+  cfg = unitree_go1_parkour_v25_env_cfg(flat=flat, play=play)
+  if flat:
+    return cfg
+  # A zero weight skips the term entirely, breaking claimed-point curricula.
+  cfg.rewards["reward_point_bonus"].params["bonus_value"] = 0.0
+  cfg.rewards["track_linear_velocity"].func = v25d_rewards.RouteTracking
+  cfg.rewards["track_linear_velocity"].params.update(
+    distance=0.05, grace=0.8, fade=0.4
+  )
+  cfg.rewards["track_angular_velocity"].func = v25d_rewards.moving_yaw
+  cfg.rewards["upright"].func = v25d_rewards.moving_upright
+  cfg.rewards["pose"].func = v25d_rewards.MovingPose
+  cfg.rewards["air_time"].func = v25d_rewards.moving_air_time
+  if "command_vel" in cfg.curriculum:
+    cfg.curriculum["command_vel"].params["unit_peak"] = True
   return cfg
 
 

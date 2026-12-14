@@ -12,8 +12,11 @@ from mjlab.rl import RslRlVecEnvWrapper
 from mjlab.tasks.parkour_vision.config.go1.v25_cfg import (
   V25_FLAT_TASK,
   V25_PARKOUR_TASK,
+  V25D_FLAT_TASK,
+  V25D_PARKOUR_TASK,
 )
 from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
+from mjlab.tasks.parkour_vision.mdp.v25d_rewards import speed_score
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.terrains.terrain_generator import resolve_curriculum_column_names
 
@@ -63,19 +66,68 @@ def test_v25_production_schedule():
   assert asdict(flat_agent.critic) == asdict(parkour_agent.critic)
 
 
-def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch):
+def test_v25d_tracking():
+  v = torch.tensor([[0.2, 0], [0.8, 0], [0, 0], [1, 0], [1, 0], [0, 1], [0, 0]])
+  c = torch.tensor([[0.2, 0], [0.8, 0]] + [[0.25, 0]] * 4 + [[0, 0]])
+  wall = torch.tensor([True, False, True, True, False, True, True])
+  scores = speed_score(v, c, wall)
+  assert scores.tolist() == pytest.approx([1, 1, 0, 0.960789, 0.105399, 0, 1], abs=1e-5)
+
+
+def test_v25d_progress_and_bonus():
+  cfg = load_env_cfg(V25D_PARKOUR_TASK)
+  assert cfg.curriculum["command_vel"].params["unit_peak"]
+  assert load_env_cfg(V25_PARKOUR_TASK).rewards["reward_point_bonus"].params[
+    "bonus_value"
+  ] == 100
+  cfg.scene.num_envs = 5
+  env = ManagerBasedRlEnv(cfg, device="cpu")
+  try:
+    env.reset()
+    reward = env.reward_manager
+    bonus = reward.get_term_cfg("reward_point_bonus")
+    assert bonus.weight and bonus.params["bonus_value"] == 0
+    assert hasattr(bonus.func, "claimed")
+    names = reward.active_terms
+    for name in ("upright", "pose", "air_time", "track_angular_velocity"):
+      assert names.index("track_linear_velocity") < names.index(name)
+    tracker = reward.get_term_cfg("track_linear_velocity").func
+    active = tracker.route[env.scene.terrain.terrain_types]
+    assert active.tolist() == [True, True, True, False, False]
+    x = torch.zeros(5)
+    for step in range(15):
+      x[0] = -0.1 if step % 2 else 0.0
+      x[1] = 0.02 * step
+      tracker.update_progress(x, active, 0.1, 0.05, 0.8, 0.4)
+      if step == 10:
+        assert tracker.credit[0].item() == pytest.approx(0.5, abs=1e-5)
+    assert tracker.credit.tolist() == [0, 1, 0, 1, 1]
+    tracker.reset(torch.tensor([2]))
+    assert tracker.credit.tolist() == [0, 1, 1, 1, 1]
+    x[0] = 0.06
+    tracker.update_progress(x, active, 0.1, 0.05, 0.8, 0.4)
+    assert tracker.credit.tolist() == [1] * 5
+  finally:
+    env.close()
+
+
+@pytest.mark.parametrize(
+  "flat_task,parkour_task",
+  [(V25_FLAT_TASK, V25_PARKOUR_TASK), (V25D_FLAT_TASK, V25D_PARKOUR_TASK)],
+)
+def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch, flat_task, parkour_task):
   # Keep the test focused on the actual rollout, optimizer and checkpoint chain.
   monkeypatch.setattr(
     "mjlab.tasks.parkour_vision.rl.runner._export_parkour_policy", lambda *_: None
   )
   flat_dir, parkour_dir = tmp_path / "flat", tmp_path / "parkour"
-  with _runner(V25_FLAT_TASK, flat_dir) as runner:
+  with _runner(flat_task, flat_dir) as runner:
     with pytest.raises(ValueError, match="must stop"):
       runner.learn(2)
     runner.learn(1)
     assert runner.current_learning_iteration == 0
 
-  with _runner(V25_PARKOUR_TASK, parkour_dir) as runner:
+  with _runner(parkour_task, parkour_dir) as runner:
     with pytest.raises(ValueError, match="completed"):
       runner.learn(1)
     runner.load(str(flat_dir / "model_0.pt"))
@@ -107,7 +159,7 @@ def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch):
     command.cfg.waypoint_timeout = 8.0
     runner.save(str(parkour_dir / "model_1.pt"))
 
-  with _runner(V25_PARKOUR_TASK, tmp_path / "continuation") as runner:
+  with _runner(parkour_task, tmp_path / "continuation") as runner:
     runner.load(str(parkour_dir / "model_1.pt"))
     env = runner.env.unwrapped
     terrain = env.scene.terrain
