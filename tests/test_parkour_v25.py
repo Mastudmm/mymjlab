@@ -14,6 +14,8 @@ from mjlab.tasks.parkour_vision.config.go1.v25_cfg import (
   V25_PARKOUR_TASK,
   V25D_FLAT_TASK,
   V25D_PARKOUR_TASK,
+  V26_FLAT_TASK,
+  V26_PARKOUR_TASK,
 )
 from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
 from mjlab.tasks.parkour_vision.mdp.v25d_rewards import speed_score
@@ -77,9 +79,10 @@ def test_v25d_tracking():
 def test_v25d_progress_and_bonus():
   cfg = load_env_cfg(V25D_PARKOUR_TASK)
   assert cfg.curriculum["command_vel"].params["unit_peak"]
-  assert load_env_cfg(V25_PARKOUR_TASK).rewards["reward_point_bonus"].params[
-    "bonus_value"
-  ] == 100
+  assert (
+    load_env_cfg(V25_PARKOUR_TASK).rewards["reward_point_bonus"].params["bonus_value"]
+    == 100
+  )
   cfg.scene.num_envs = 5
   env = ManagerBasedRlEnv(cfg, device="cpu")
   try:
@@ -113,9 +116,15 @@ def test_v25d_progress_and_bonus():
 
 @pytest.mark.parametrize(
   "flat_task,parkour_task",
-  [(V25_FLAT_TASK, V25_PARKOUR_TASK), (V25D_FLAT_TASK, V25D_PARKOUR_TASK)],
+  [
+    (V25_FLAT_TASK, V25_PARKOUR_TASK),
+    (V25D_FLAT_TASK, V25D_PARKOUR_TASK),
+    (V26_FLAT_TASK, V26_PARKOUR_TASK),
+  ],
 )
-def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch, flat_task, parkour_task):
+def test_v25_real_amp_handoff_and_resume(
+  tmp_path, monkeypatch, flat_task, parkour_task
+):
   # Keep the test focused on the actual rollout, optimizer and checkpoint chain.
   monkeypatch.setattr(
     "mjlab.tasks.parkour_vision.rl.runner._export_parkour_policy", lambda *_: None
@@ -173,3 +182,35 @@ def test_v25_real_amp_handoff_and_resume(tmp_path, monkeypatch, flat_task, parko
     assert command.cfg.waypoint_timeout == 8.0
     runner.learn(1)
     assert runner.current_learning_iteration == 2
+
+
+def test_v26_exits_and_isolation():
+  from mjlab.tasks.parkour_vision.mdp.curriculums import crossed_fraction
+
+  pos = torch.tensor([[1, 0], [4, 0], [7, 0], [7, 1], [7, 0]])
+  failed = torch.tensor([False, False, False, False, True])
+  result = crossed_fraction(pos, torch.tensor([[3, 0]]), torch.tensor([[6, 0]]), failed)
+  assert result.tolist() == [0, 0.5, 1, 0, 0.5]
+  cfg = load_env_cfg(V26_PARKOUR_TASK)
+  assert cfg.curriculum["terrain_levels"].params["obstacle_crossings"]
+  assert cfg.scene.terrain.terrain_generator.num_rows == 20
+  assert load_env_cfg(V25D_PARKOUR_TASK).scene.terrain.terrain_generator.num_rows == 10
+
+
+def test_v26_generated_routes(tmp_path):
+  with _runner(V26_PARKOUR_TASK, tmp_path) as runner:
+    env = runner.env.unwrapped
+    t = env.scene.terrain
+    ids = torch.arange(3)
+    t.terrain_levels[ids] = 3
+    points = t.reward_points[3, ids]
+    assert t.reward_counts[3, ids].tolist() == [7, 7, 5]
+    assert (t.reward_points[1:, :2, 2, 2] > t.reward_points[:-1, :2, 2, 2]).all()
+    # Approach only, first wall exit, second crawl exit.
+    data = env.scene["robot"].data
+    target = points[ids, [1, 3, 3]]
+    data.data.xpos[ids, data.indexing.root_body_id] = target
+    torch.testing.assert_close(data.root_link_pos_w[ids], target)
+    env.episode_length_buf[ids] = 100
+    terrain_levels_by_pass_rate(env, ids, obstacle_crossings=True)
+    assert t.terrain_levels[ids].tolist() == [2, 3, 4]

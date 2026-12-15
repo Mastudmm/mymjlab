@@ -264,9 +264,13 @@ def terrain_levels_by_pass_rate(
   promote_rate: float = 0.5,
   demote_rate: float = 0.0,
   stairs_promote_dist: float = 2.5,
+  obstacle_crossings: bool = False,
   zero_step_reset_guard: bool = True,
 ) -> dict[str, torch.Tensor]:
   """Terrain-difficulty curriculum driven by the reward-point pass rate.
+
+  V26 uses the two physical exits instead of claimed points when
+  obstacle_crossings is enabled. The point thresholds below apply to older runs.
 
   Replaces the velocity task's ``terrain_levels_vel`` for parkour. That one
   promotes on ``distance walked > patch/2``, which is a bad proxy once the
@@ -360,16 +364,32 @@ def terrain_levels_by_pass_rate(
   # feeds the per-terrain stats below.
   wp_pass_rate = torch.zeros(0, device=env.device)
   if len(wp_ids) > 0:
-    reward_manager = env.reward_manager
-    bonus_cfg = reward_manager.get_term_cfg(bonus_term_name)
-    claimed = bonus_cfg.func.claimed[wp_ids]  # [n, max_points]
-    idx = torch.arange(claimed.shape[1], device=env.device)
-    valid = idx[None, :] < counts[wp_mask][:, None]
-    n_claimed = (claimed & valid).sum(dim=1).float()
-    wp_pass_rate = n_claimed / valid.sum(dim=1).clamp(min=1).float()
+    if obstacle_crossings:
+      # V26: both routes end in [first exit, guide, second exit, finish].
+      # Evaluate on the old patch before reset, ignoring all approach guides.
+      rows, cols = terrain.terrain_levels[wp_ids], terrain.terrain_types[wp_ids]
+      points = terrain.reward_points[rows, cols]
+      end = counts[wp_mask].long()
+      batch = torch.arange(len(wp_ids), device=env.device)
+      pos = env.scene["robot"].data.root_link_pos_w[wp_ids]
+      first = points[batch, end - 4]
+      second = points[batch, end - 2]
+      success = env.termination_manager.get_term("parkour_completed")[wp_ids]
+      failed = env.termination_manager.terminated[wp_ids] & ~success
+      wp_pass_rate = crossed_fraction(pos, first, second, failed)
+      move_up = wp_pass_rate == 1
+      move_down = wp_pass_rate == 0
+    else:
+      reward_manager = env.reward_manager
+      bonus_cfg = reward_manager.get_term_cfg(bonus_term_name)
+      claimed = bonus_cfg.func.claimed[wp_ids]  # [n, max_points]
+      idx = torch.arange(claimed.shape[1], device=env.device)
+      valid = idx[None, :] < counts[wp_mask][:, None]
+      n_claimed = (claimed & valid).sum(dim=1).float()
+      wp_pass_rate = n_claimed / valid.sum(dim=1).clamp(min=1).float()
 
-    move_up = wp_pass_rate >= promote_rate
-    move_down = (wp_pass_rate <= demote_rate) & (~move_up)
+      move_up = wp_pass_rate >= promote_rate
+      move_down = (wp_pass_rate <= demote_rate) & (~move_up)
     terrain.update_env_origins(wp_ids, move_up, move_down)
 
   # -- Per-terrain-type statistics (2026-11-01 user request) --
@@ -392,3 +412,11 @@ def terrain_levels_by_pass_rate(
     if bool(passed_mask.any()):
       stats[f"pass_rate/{name}"] = wp_pass_rate[passed_mask].mean()
   return stats
+
+
+def crossed_fraction(pos, first, second, failed):
+  """Count exits on a straight route. Falling beyond exit two cannot promote."""
+  on_route = (pos[:, 1] - first[:, 1]).abs() <= 0.6
+  one = on_route & (pos[:, 0] >= first[:, 0])
+  two = one & (pos[:, 0] >= second[:, 0]) & ~failed
+  return 0.5 * (one.float() + two.float())
