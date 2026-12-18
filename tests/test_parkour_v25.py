@@ -17,6 +17,11 @@ from mjlab.tasks.parkour_vision.config.go1.v25_cfg import (
   V26_FLAT_TASK,
   V26_PARKOUR_TASK,
 )
+from mjlab.tasks.parkour_vision.config.go1.v27a_cfg import (
+  V27A_FLAT_TASK,
+  V27A_PARKOUR_TASK,
+  forward_profile,
+)
 from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
 from mjlab.tasks.parkour_vision.mdp.v25d_rewards import speed_score
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
@@ -120,6 +125,7 @@ def test_v25d_progress_and_bonus():
     (V25_FLAT_TASK, V25_PARKOUR_TASK),
     (V25D_FLAT_TASK, V25D_PARKOUR_TASK),
     (V26_FLAT_TASK, V26_PARKOUR_TASK),
+    (V27A_FLAT_TASK, V27A_PARKOUR_TASK),
   ],
 )
 def test_v25_real_amp_handoff_and_resume(
@@ -214,3 +220,48 @@ def test_v26_generated_routes(tmp_path):
     env.episode_length_buf[ids] = 100
     terrain_levels_by_pass_rate(env, ids, obstacle_crossings=True)
     assert t.terrain_levels[ids].tolist() == [2, 3, 4]
+
+
+def test_v27a_critic_geometry(tmp_path):
+  for flat, task, old in [
+    (True, V27A_FLAT_TASK, V26_FLAT_TASK),
+    (False, V27A_PARKOUR_TASK, V26_PARKOUR_TASK),
+  ]:
+    cfg = load_env_cfg(task)
+    assert list(cfg.observations["actor"].terms) == list(
+      load_env_cfg(old).observations["actor"].terms
+    )
+    assert "forward_profile" not in load_env_cfg(old).observations["critic"].terms
+    with _runner(task, tmp_path / str(flat)) as runner:
+      env = runner.env.unwrapped
+      t = env.scene.terrain
+      if not flat:
+        t.terrain_levels.fill_(12)
+        t.env_origins[:] = t.terrain_origins[t.terrain_levels, t.terrain_types]
+      # Move 1 m into each obstacle approach so the first bar enters the grid.
+      pose = torch.zeros(5, 7)
+      pose[:, :3] = t.env_origins
+      pose[:, 2] += 0.32
+      pose[:, 3] = 1.0
+      if not flat:
+        pose[:3, 0] += 1.0
+      env.scene["robot"].write_root_link_pose_to_sim(pose)
+      env.sim.forward()
+      env.scene.update(dt=0.0)
+      env.sim.sense()
+      torch.testing.assert_close(env.scene["critic_forward"].data.pos_w, pose[:, :3])
+      params = cfg.observations["critic"].terms["forward_profile"].params
+      profile = forward_profile(env, **params)
+      assert profile.shape == (5, 294) and torch.isfinite(profile).all()
+      ground, ceiling = profile.chunk(2, dim=-1)
+      if flat:
+        assert not ceiling.any()
+        torch.testing.assert_close(ground, torch.full_like(ground, -0.32))
+      else:
+        torch.testing.assert_close(
+          ground[:2].amax(1) + 0.32, t.reward_points[12, :2, 2, 2], atol=1e-5, rtol=0
+        )
+        assert 0.319 < ceiling[2].max() < 0.331
+        assert not ceiling[[0, 1, 3, 4]].any()
+        torch.testing.assert_close(ground[2], torch.full_like(ground[2], -0.32))
+        assert (ground[3:].amax(1) - ground[3:].amin(1) > 0.05).all()

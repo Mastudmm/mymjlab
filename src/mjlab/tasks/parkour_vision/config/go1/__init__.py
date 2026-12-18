@@ -29,6 +29,7 @@ from .v25_cfg import (
   v26_env_cfg,
   v26_runner_cfg,
 )
+from .v27a_cfg import V27A_FLAT_TASK, V27A_PARKOUR_TASK, v27a_env_cfg, v27a_runner_cfg
 
 # Parkour-terrain variant: straight-line obstacle courses (step stones /
 # platforms / gaps) with milestone reward points, depth camera, and a pure
@@ -94,5 +95,14 @@ for task_id, flat in ((V26_FLAT_TASK, True), (V26_PARKOUR_TASK, False)):
     env_cfg=v26_env_cfg(flat=flat),
     play_env_cfg=v26_env_cfg(flat=flat, play=True),
     rl_cfg=v26_runner_cfg(flat=flat),
+    runner_cls=ParkourV25AmpOnPolicyRunner,
+  )
+
+for task_id, flat in ((V27A_FLAT_TASK, True), (V27A_PARKOUR_TASK, False)):
+  register_mjlab_task(
+    task_id=task_id,
+    env_cfg=v27a_env_cfg(flat=flat),
+    play_env_cfg=v27a_env_cfg(flat=flat, play=True),
+    rl_cfg=v27a_runner_cfg(flat=flat),
     runner_cls=ParkourV25AmpOnPolicyRunner,
   )
