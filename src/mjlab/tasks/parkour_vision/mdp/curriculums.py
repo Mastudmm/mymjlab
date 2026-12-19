@@ -266,6 +266,7 @@ def terrain_levels_by_pass_rate(
   stairs_promote_dist: float = 2.5,
   obstacle_crossings: bool = False,
   zero_step_reset_guard: bool = True,
+  directional_stairs: bool = False,
 ) -> dict[str, torch.Tensor]:
   """Terrain-difficulty curriculum driven by the reward-point pass rate.
 
@@ -293,7 +294,8 @@ def terrain_levels_by_pass_rate(
   moved more than ``stairs_promote_dist`` (2.5 m) from its spawn origin over
   the episode is promoted; never demoted (slow stair climbing is legitimate
   progress, not failure). Spawn is at the patch center for the pyramid
-  stairs, so 2.5 m crosses the full stair ring.
+  stairs. V27B opts into directional_stairs: use displacement along the
+  sampled heading, reject falls and demote failures or stalled episodes.
 
   The pass rate is read from ``reward_point_bonus``'s per-env ``claimed``
   buffer (claimed points / valid points of the env's current terrain patch).
@@ -345,9 +347,7 @@ def terrain_levels_by_pass_rate(
   stairs_ids = env_ids[~wp_mask]
 
   if len(stairs_ids) > 0:
-    # Distance ladder for point-less columns: promote on displacement from
-    # the spawn origin (read pre-reset, i.e. the ended episode's pose);
-    # never demote.
+    # Read the ended episode before the terrain and command are reset.
     robot = env.scene["robot"]
     base_pos = robot.data.root_link_pos_w[stairs_ids][:, :2]
     spawn = env.scene.env_origins[stairs_ids][:, :2]
@@ -356,9 +356,27 @@ def terrain_levels_by_pass_rate(
     displacement = base_pos - spawn
     half_size = displacement.new_tensor(generator_cfg.size) / 2
     edge_scale = (half_size / displacement.abs().clamp_min(1e-6)).amin(dim=-1)
-    dist = torch.norm(displacement, dim=-1) * edge_scale.clamp_max(1.0)
-    move_up = dist > stairs_promote_dist
-    terrain.update_env_origins(stairs_ids, move_up, torch.zeros_like(move_up))
+    if directional_stairs:
+      command = env.command_manager.get_term("twist")
+      direction = command.heading_direction_w[stairs_ids]
+      dist = (displacement * direction).sum(-1) * edge_scale.clamp_max(1.0)
+      # Reaching the outer edge is normal on stairs. A simultaneous fall
+      # or body impact must still prevent a promotion.
+      terms = env.termination_manager
+      failed = (
+        terms.get_term("illegal_contact")[stairs_ids]
+        | terms.get_term("fell_over")[stairs_ids]
+        | terms.get_term("vel_violate")[stairs_ids]
+      )
+      move_up = (dist > stairs_promote_dist) & ~failed
+      # Keep partial climbs at their current level. The central landing is
+      # 3 m wide in both V27B stair columns.
+      move_down = failed | (dist <= 1.5)
+    else:
+      dist = torch.norm(displacement, dim=-1) * edge_scale.clamp_max(1.0)
+      move_up = dist > stairs_promote_dist
+      move_down = torch.zeros_like(move_up)
+    terrain.update_env_origins(stairs_ids, move_up, move_down)
 
   # Per-env bonus pass rate (waypoint group only) — drives the ladder AND
   # feeds the per-terrain stats below.

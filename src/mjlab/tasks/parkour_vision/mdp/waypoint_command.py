@@ -133,6 +133,11 @@ class WaypointVelocityCommand(CommandTerm):
     self.metrics["dist_to_waypoint"] = torch.zeros(self.num_envs, device=self.device)
     self.metrics["waypoint_progress"] = torch.zeros(self.num_envs, device=self.device)
 
+  @property
+  def heading_direction_w(self) -> torch.Tensor:
+    """Unit XY target sampled once per episode, independent of body yaw."""
+    return torch.stack((self.heading_target.cos(), self.heading_target.sin()), dim=1)
+
   def _heading_mask(self) -> torch.Tensor:
     """Boolean mask [num_envs]: True on envs whose terrain column runs the
     heading command mode. Derived from terrain_types every call (cheap gather)

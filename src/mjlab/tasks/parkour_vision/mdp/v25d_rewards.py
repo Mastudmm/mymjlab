@@ -53,21 +53,36 @@ class RouteTracking:
     self.credit.copy_(1 - ((self.elapsed - grace) / fade).clamp(0, 1))
 
   def __call__(
-    self, env, command_name, distance=0.05, grace=0.8, fade=0.4
+    self, env, command_name, distance=0.05, grace=0.8, fade=0.4, directional_stairs=False
   ):
     robot = env.scene["robot"].data
     command = env.command_manager.get_term(command_name)
     cmd = command.command[:, :2]
     cols = env.scene.terrain.terrain_types
+    velocity = robot.root_link_lin_vel_b[:, :2]
+    position = robot.root_link_pos_w[:, 0]
+    active = self.route[cols]
+    if directional_stairs:
+      # A robot circling the landing can match body X speed indefinitely.
+      # Compare world XY velocity with the fixed episode heading on stairs.
+      stairs = command._heading_mask()
+      direction = command.heading_direction_w
+      velocity = torch.where(stairs[:, None], robot.root_link_lin_vel_w[:, :2], velocity)
+      cmd = torch.where(stairs[:, None], direction * cmd[:, :1], cmd)
+      # Use the same direction for the progress high-water mark. Turning
+      # the body or returning to a previous position cannot reset the timer.
+      offset = robot.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]
+      position = torch.where(stairs, (offset * direction).sum(-1), position)
+      active = active | stairs
     self.update_progress(
-      robot.root_link_pos_w[:, 0],
-      self.route[cols] & ~command.is_standing_env & (command.speed > 0.05),
+      position,
+      active & ~command.is_standing_env & (command.speed > 0.05),
       env.step_dt,
       distance,
       grace,
       fade,
     )
-    score = speed_score(robot.root_link_lin_vel_b[:, :2], cmd, self.wall[cols])
+    score = speed_score(velocity, cmd, self.wall[cols])
     return self.credit * score
 
 

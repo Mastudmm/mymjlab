@@ -22,6 +22,10 @@ from mjlab.tasks.parkour_vision.config.go1.v27a_cfg import (
   V27A_PARKOUR_TASK,
   forward_profile,
 )
+from mjlab.tasks.parkour_vision.config.go1.v27b_cfg import (
+  V27B_FLAT_TASK,
+  V27B_PARKOUR_TASK,
+)
 from mjlab.tasks.parkour_vision.mdp.curriculums import terrain_levels_by_pass_rate
 from mjlab.tasks.parkour_vision.mdp.v25d_rewards import speed_score
 from mjlab.tasks.registry import load_env_cfg, load_rl_cfg, load_runner_cls
@@ -126,6 +130,7 @@ def test_v25d_progress_and_bonus():
     (V25D_FLAT_TASK, V25D_PARKOUR_TASK),
     (V26_FLAT_TASK, V26_PARKOUR_TASK),
     (V27A_FLAT_TASK, V27A_PARKOUR_TASK),
+    (V27B_FLAT_TASK, V27B_PARKOUR_TASK),
   ],
 )
 def test_v25_real_amp_handoff_and_resume(
@@ -265,3 +270,59 @@ def test_v27a_critic_geometry(tmp_path):
         assert not ceiling[[0, 1, 3, 4]].any()
         torch.testing.assert_close(ground[2], torch.full_like(ground[2], -0.32))
         assert (ground[3:].amax(1) - ground[3:].amin(1) > 0.05).all()
+
+
+def test_v27b_stairs_follow_heading(tmp_path):
+  old = load_env_cfg(V27A_PARKOUR_TASK)
+  assert "directional_stairs" not in old.rewards["track_linear_velocity"].params
+  assert "directional_stairs" not in old.curriculum["terrain_levels"].params
+  with _runner(V27B_PARKOUR_TASK, tmp_path) as runner:
+    env = runner.env.unwrapped
+    env.reset()
+    t = env.scene.terrain
+    ids = torch.tensor([3, 4])
+    data = env.scene["robot"].data
+    command = env.command_manager.get_term("twist")
+    command.heading_target[ids] = torch.tensor([torch.pi / 2, torch.pi])
+    command.speed[ids] = 0.4
+    cfg = env.reward_manager.get_term_cfg("track_linear_velocity")
+    assert cfg.params["directional_stairs"]
+    assert env.cfg.curriculum["terrain_levels"].params["directional_stairs"]
+    tracker = cfg.func
+    # Positive Y and negative X are both valid forward directions.
+    direction = torch.tensor([[0.0, 1.0], [-1.0, 0.0]])
+    torch.testing.assert_close(command.heading_direction_w[ids], direction)
+
+    def place(xy):
+      pos = t.env_origins[ids].clone()
+      pos[:, :2] += xy
+      data.data.xpos[ids, data.indexing.root_body_id] = pos
+
+    place(torch.zeros_like(direction))
+    # Set the world-frame twist at the root with no angular contribution.
+    # Both robots initially move along world X, across or against the target.
+    root = data.indexing.root_body_id
+    data.data.cvel[ids, root] = 0
+    data.data.cvel[ids, root, 3] = 0.4
+    across = tracker(env, **cfg.params)
+    torch.testing.assert_close(across[ids], torch.zeros(2))
+    data.data.cvel[ids, root, 3:5] = 0.4 * direction
+    along = tracker(env, **cfg.params)
+    torch.testing.assert_close(along[ids], torch.ones(2))
+    place(torch.tensor([[0.2, 0.0], [-0.2, 0.0]]))
+    tracker.elapsed[ids] = 1.3
+    tracker(env, **cfg.params)
+    assert tracker.credit[ids].tolist() == [0, 1]
+    place(direction * 0.25)
+    tracker(env, **cfg.params)
+    assert tracker.credit[ids].tolist() == [1, 1]
+    env.episode_length_buf[ids] = 100
+    t.terrain_levels[ids] = 3
+    place(torch.tensor([[3.0, 0.0], [-3.0, 0.0]]))
+    env.termination_manager.get_term("out_of_bounds")[4] = True
+    terrain_levels_by_pass_rate(env, ids, directional_stairs=True)
+    assert t.terrain_levels[ids].tolist() == [2, 4]
+    place(direction * torch.tensor([[2.0], [3.0]]))
+    env.termination_manager.get_term("illegal_contact")[4] = True
+    terrain_levels_by_pass_rate(env, ids, directional_stairs=True)
+    assert t.terrain_levels[ids].tolist() == [2, 3]
